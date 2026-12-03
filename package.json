@@ -1,6 +1,6 @@
 {
   "name": "@raindrop-ai/pi-agent",
-  "version": "0.2.11",
+  "version": "0.2.12",
   "description": "Raindrop observability for Pi Agent — automatic tracing via subscriber or pi-coding-agent extension",
   "type": "module",
   "license": "MIT",
@@ -49,8 +49,8 @@
     "dev": "tsup --watch",
     "clean": "rm -rf dist",
     "test": "vitest run",
-    "test:pi-v0.84": "pnpm build && cd tests/pi-v0.84 && pnpm install --ignore-workspace --lockfile=false && pnpm test",
-    "test:pi-v1.5": "pnpm build && cd tests/pi-v1.5 && pnpm install --ignore-workspace --lockfile=false && pnpm test",
+    "test:pi-v0.84": "pnpm build && cd tests/pi-v0.84 && pnpm install --lockfile=false && pnpm test",
+    "test:pi-v1.5": "pnpm build && cd tests/pi-v1.5 && pnpm install --lockfile=false && pnpm test",
     "test:watch": "vitest"
   },
   "peerDependencies": {
