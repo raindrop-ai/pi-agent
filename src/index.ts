@@ -9,6 +9,7 @@ import {
   flushShippers,
   shutdownShippers,
   traceShipperOptions,
+  hasWriteKey,
 } from "@raindrop-ai/core";
 import { EventShipper, TraceShipper } from "./internal/shipper";
 import { createSubscriber } from "./internal/subscriber";
@@ -56,7 +57,7 @@ function envDebugEnabled(): boolean {
 export function createRaindropPiAgent(
   opts: RaindropPiAgentOptions,
 ): RaindropPiAgentClient {
-  const hasWriteKey = typeof opts.writeKey === "string" && opts.writeKey.trim().length > 0;
+  const keyed = hasWriteKey(opts.writeKey);
   // Resolve here so the env / auto-detect signals also gate shipper construction
   // (otherwise local-only mode requires an explicit localWorkshopUrl ctor option).
   const resolvedLocalUrl = resolveLocalDebuggerBaseUrl(opts.localWorkshopUrl);
@@ -64,7 +65,7 @@ export function createRaindropPiAgent(
   const eventsEnabled = opts.events?.enabled !== false;
   const tracesEnabled = opts.traces?.enabled !== false;
 
-  if (!hasWriteKey && !opts.endpoint && !hasLocalDestination) {
+  if (!keyed && !opts.endpoint && !hasLocalDestination) {
     console.warn(
       "[raindrop-ai/pi-agent] writeKey not provided; telemetry shipping is disabled",
     );
@@ -72,14 +73,14 @@ export function createRaindropPiAgent(
 
   const envDebug = envDebugEnabled();
   const debug = opts.events?.debug === true || opts.traces?.debug === true || envDebug;
-  const hasDestination = hasWriteKey || hasLocalDestination;
+  const hasDestination = keyed || hasLocalDestination;
   const appGitContext = createAppGitContext(
     hasDestination && (eventsEnabled || tracesEnabled) ? opts.appGit : false,
     { allowLocalGit: false },
   );
 
   const eventShipper =
-    eventsEnabled && (hasWriteKey || opts.endpoint || hasLocalDestination)
+    eventsEnabled && (keyed || opts.endpoint || hasLocalDestination)
       ? new EventShipper(
           eventShipperOptions(opts, {
             enabled: true,
@@ -92,7 +93,7 @@ export function createRaindropPiAgent(
       : null;
 
   const traceShipper =
-    tracesEnabled && (hasWriteKey || opts.endpoint || hasLocalDestination)
+    tracesEnabled && (keyed || opts.endpoint || hasLocalDestination)
       ? new TraceShipper(
           traceShipperOptions(opts, {
             enabled: true,

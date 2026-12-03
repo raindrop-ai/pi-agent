@@ -1,7 +1,7 @@
 import type { Agent } from "@earendil-works/pi-agent-core";
 import type { AppGitOptions, PromptToolsOverride } from "@raindrop-ai/core";
 import type { Attachment } from "./internal/shipper";
-import type { EventsApi, FlushResultCompat, RaindropClientOptions } from "@raindrop-ai/core";
+import type { EventsApi, FlushResultCompat, RaindropClientOptions, WriteKey } from "@raindrop-ai/core";
 
 export type { Attachment };
 
@@ -14,8 +14,14 @@ export interface RaindropPiAgentOptions extends Omit<RaindropClientOptions, "deb
   /**
    * Write key for direct authentication.
    * Optional — when omitted, telemetry shipping is disabled with a warning.
+   *
+   * Also takes a function that returns the key, called again for each
+   * request, for short-lived tokens such as a Vercel Marketplace resource
+   * token: `writeKey: () => getIntegrationToken("raindrop")` with
+   * `getIntegrationToken` from `@vercel/integrations`. If the function
+   * throws or returns an empty string, that request is not sent.
    */
-  writeKey?: string;
+  writeKey?: WriteKey;
   /** API endpoint URL (defaults to production) */
   endpoint?: string;
   /**
