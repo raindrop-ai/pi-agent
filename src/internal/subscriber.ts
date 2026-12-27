@@ -1,4 +1,3 @@
-import type { Agent, AgentEvent, AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
 import type { InternalSpan, OtlpKeyValue } from "./shipper";
 import { attrString, attrInt, randomUUID } from "./shipper";
 import type { EventShipper, TraceShipper } from "./shipper";
@@ -16,12 +15,15 @@ import {
   getUsername,
   getHostname,
   modelSpendSpanAttributes,
+  type ObservedAgentMessage,
 } from "./helpers";
 import { libraryVersion } from "../version";
-import type { PiAgentSubscribeOptions } from "../types";
+import type { ObservedAgentEvent, ObservedModelCall, PiAgentSubscribeOptions, SubscribablePiAgent } from "../types";
 import {
+  base64ToHex,
   callContextEventId,
   currentCallContext,
+  currentReplayTraceDestination,
   normalizeAttachments,
   promptToolsAttribute,
   resolveMaxTextFieldChars,
@@ -73,22 +75,29 @@ interface RunState {
 
 // One dispatcher per agent lets subscriptions detach in any order without
 // retaining inactive clients in a chain of stream wrappers.
-const modelObservers = new WeakMap<Agent, {
-  original: StreamFn;
-  dispatch: StreamFn;
-  listeners: Set<(...args: Parameters<StreamFn>) => void>;
+type ModelListener = (...args: ObservedModelCall) => void;
+const modelObservers = new WeakMap<object, {
+  restore: () => void;
+  listeners: Set<ModelListener>;
 }>();
 
-function observeModel(agent: Agent, listener: (...args: Parameters<StreamFn>) => void): () => void {
+function observeModel<Args extends ObservedModelCall, Result>(
+  agent: SubscribablePiAgent<Args, Result>, listener: ModelListener
+): () => void {
   let entry = modelObservers.get(agent);
   if (!entry) {
     const original = agent.streamFunction;
-    const listeners = new Set<(...args: Parameters<StreamFn>) => void>();
-    const dispatch: StreamFn = (...args) => {
-      for (const observer of listeners) observer(...args);
+    const listeners = new Set<ModelListener>();
+    const dispatch = (...args: Args): Result => {
+      for (const observer of listeners) observer(args[0], args[1]);
       return original.call(agent, ...args);
     };
-    entry = { original, dispatch, listeners };
+    entry = {
+      listeners,
+      restore: () => {
+        if (agent.streamFunction === dispatch) agent.streamFunction = original;
+      },
+    };
     modelObservers.set(agent, entry);
     agent.streamFunction = dispatch;
   }
@@ -97,7 +106,7 @@ function observeModel(agent: Agent, listener: (...args: Parameters<StreamFn>) =>
   return () => {
     subscription.listeners.delete(listener);
     if (subscription.listeners.size === 0) {
-      if (agent.streamFunction === subscription.dispatch) agent.streamFunction = subscription.original;
+      subscription.restore();
       if (modelObservers.get(agent) === subscription) modelObservers.delete(agent);
     }
   };
@@ -112,13 +121,15 @@ function observeModel(agent: Agent, listener: (...args: Parameters<StreamFn>) =>
  *
  * Returns an unsubscribe function.
  */
-export function createSubscriber(
-  agent: Agent,
+export function createSubscriber<Args extends ObservedModelCall, Result>(
+  agent: SubscribablePiAgent<Args, Result>,
   eventShipper: EventShipper | null,
   traceShipper: TraceShipper | null,
   defaultOptions: PiAgentSubscribeOptions,
   options: PiAgentSubscribeOptions,
   debug: boolean,
+  sendTraces: boolean,
+  onTraceEnded: (traceId: string) => void,
   maxTextFieldChars?: number,
 ): () => void {
   const textLimit = resolveMaxTextFieldChars(maxTextFieldChars);
@@ -200,11 +211,13 @@ export function createSubscriber(
       const runUserId = callContext?.userId ?? userId;
       const runCallerProperties = { ...properties, ...(callContext?.properties ?? {}) };
       const runAttachments = normalizeAttachments(callContext?.attachments);
-      const rootSpan = traceShipper
+      const replay = currentReplayTraceDestination();
+      const rootSpan = traceShipper && (sendTraces || replay)
         ? traceShipper.startSpan({
             name: options.runName ?? eventName ?? "Pi Agent",
             operationId: "ai.agent",
             eventId,
+            parent: replay?.parentSpanContext,
             attributes: [
               attrString("raindrop.span.kind", "agent_root"),
               attrString("hostname", getHostname()),
@@ -254,7 +267,7 @@ export function createSubscriber(
     }
   }
 
-  function handleMessageEnd(message: AgentMessage): void {
+  function handleMessageEnd(message: ObservedAgentMessage): void {
     try {
       if (!currentRun) return;
 
@@ -367,7 +380,7 @@ export function createSubscriber(
     }
   }
 
-  function handleMessageUpdate(event: Extract<AgentEvent, { type: "message_update" }>): void {
+  function handleMessageUpdate(event: Extract<ObservedAgentEvent, { type: "message_update" }>): void {
     try {
       if (!currentRun) return;
       const ame = event.assistantMessageEvent;
@@ -548,6 +561,7 @@ export function createSubscriber(
         pushAttr(rootAttrs, attrInt("ai.total_turns", run.turnNumber));
 
         traceShipper.endSpan(run.rootSpan, { attributes: rootAttrs });
+        onTraceEnded(base64ToHex(run.rootSpan.ids.traceIdB64));
       }
 
       // Finalize event
@@ -586,7 +600,7 @@ export function createSubscriber(
     }
   }
 
-  const unsubscribe = agent.subscribe((event: AgentEvent) => {
+  const unsubscribe = agent.subscribe((event) => {
     try {
       switch (event.type) {
         case "agent_start":

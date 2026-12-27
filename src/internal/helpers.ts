@@ -1,5 +1,4 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { Context, Message, TextContent, ImageContent, ThinkingContent, ToolCall } from "@earendil-works/pi-ai";
 import { hostname, userInfo } from "node:os";
 
 import {
@@ -10,11 +9,26 @@ import {
   canonicalModelProvider,
 } from "./shipper";
 
+type TextBlock = { type: "text"; text: string };
+type ImageBlock = { type: "image"; mimeType: string; data: string };
+type AssistantBlock = TextBlock | { type: "thinking"; thinking: string; redacted?: boolean } |
+  { type: "toolCall"; id: string; name: string; arguments: unknown };
+type ObservedModelMessage =
+  | { role: "system"; content: string | readonly TextBlock[]; sections?: unknown }
+  | { role: "user"; content: string | readonly (TextBlock | ImageBlock)[] }
+  | { role: "toolResult"; content: readonly (TextBlock | ImageBlock)[]; toolCallId: string; toolName: string; isError: boolean }
+  | { role: "assistant"; content: readonly AssistantBlock[]; provider: string; model: string;
+      usage?: { input: number; output: number; cacheRead?: number; cacheWrite?: number };
+      stopReason?: string; errorMessage?: string };
+export type ObservedAgentMessage = ObservedModelMessage | {
+  role: Exclude<AgentMessage["role"], "assistant" | "user">;
+};
+
 /**
  * Extract text content from a user message.
  * Only extracts user-role messages with no role prefix.
  */
-export function extractUserText(message: AgentMessage): string | undefined {
+export function extractUserText(message: ObservedAgentMessage): string | undefined {
   if (!("role" in message) || message.role !== "user") return undefined;
   const content = message.content;
   if (typeof content === "string") return content;
@@ -31,7 +45,7 @@ export function extractUserText(message: AgentMessage): string | undefined {
 /**
  * Extract the model name from an assistant message.
  */
-export function extractModelName(message: AgentMessage): string | undefined {
+export function extractModelName(message: ObservedAgentMessage): string | undefined {
   if (!("role" in message) || message.role !== "assistant") return undefined;
   const provider = "provider" in message ? message.provider : undefined;
   const model = typeof message.model === "string" ? message.model : undefined;
@@ -44,7 +58,7 @@ export function extractModelName(message: AgentMessage): string | undefined {
  * Pi Usage exposes input/output/cacheRead/cacheWrite (no reasoning field).
  */
 export function extractTokenUsage(
-  message: AgentMessage,
+  message: ObservedAgentMessage,
 ): { input: number; output: number; cacheRead: number; cacheWrite: number } | undefined {
   if (!("role" in message) || message.role !== "assistant") return undefined;
   const usage = message.usage;
@@ -89,7 +103,7 @@ export function modelSpendSpanAttributes(input: {
 /**
  * Extract text content from an assistant message's content blocks.
  */
-export function extractAssistantText(message: AgentMessage): string | undefined {
+export function extractAssistantText(message: ObservedAgentMessage): string | undefined {
   if (!("role" in message) || message.role !== "assistant") return undefined;
   if (!Array.isArray(message.content)) return undefined;
   const textParts: string[] = [];
@@ -105,7 +119,7 @@ export function extractAssistantText(message: AgentMessage): string | undefined 
  * Extract tool call IDs from an assistant message's content blocks.
  * Used to map tool calls to the LLM span that requested them.
  */
-export function extractToolCallIds(message: AgentMessage): string[] {
+export function extractToolCallIds(message: ObservedAgentMessage): string[] {
   if (!("role" in message) || message.role !== "assistant") return [];
   if (!Array.isArray(message.content)) return [];
   const ids: string[] = [];
@@ -169,7 +183,7 @@ export function capText(value: string, limit: number = MAX_TEXT_FIELD_CHARS): st
   return value.slice(0, limit);
 }
 
-export function capTextBlocks(blocks: readonly (TextContent | ImageContent)[]): string {
+export function capTextBlocks(blocks: readonly (TextBlock | ImageBlock)[]): string {
   const parts: string[] = [];
   let length = 0;
   for (const block of blocks) {
@@ -337,7 +351,7 @@ export function extractModelTools(context: { tools?: unknown; messages: readonly
 
 /** Budget the conversion itself, before allocating message copies or image URLs. */
 export function serializeModelContext(
-  context: Omit<Context, "messages"> & { messages: readonly Parameters<typeof modelMessage>[0][] },
+  context: { systemPrompt?: string; tools?: unknown; messages: readonly Parameters<typeof modelMessage>[0][] },
   limit: number,
 ): string {
   // JSON syntax and escaping also use space. Halving the content budget keeps
@@ -370,7 +384,7 @@ function takeText(text: string, budget: { remaining: number }): string {
   return result;
 }
 
-function modelBlock(block: TextContent | ImageContent | ThinkingContent | ToolCall, budget: { remaining: number }) {
+function modelBlock(block: TextBlock | ImageBlock | AssistantBlock, budget: { remaining: number }) {
   budget.remaining -= 16;
   switch (block.type) {
     case "text": return { type: "text", text: takeText(block.text, budget) };
@@ -386,7 +400,7 @@ function modelBlock(block: TextContent | ImageContent | ThinkingContent | ToolCa
 }
 
 function modelMessage(
-  message: Message | { role: "system"; content: string | TextContent[]; sections?: unknown },
+  message: ObservedModelMessage,
   budget: { remaining: number },
 ) {
   budget.remaining -= 16;

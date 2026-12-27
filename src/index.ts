@@ -1,6 +1,6 @@
-import type { Agent } from "@earendil-works/pi-agent-core";
 import {
   createAppGitContext,
+  currentReplayTraceDestination,
   resolveLocalDebuggerBaseUrl,
   createEventsApi,
   type CallContext,
@@ -62,10 +62,11 @@ export function createRaindropPiAgent(
   // (otherwise local-only mode requires an explicit localWorkshopUrl ctor option).
   const resolvedLocalUrl = resolveLocalDebuggerBaseUrl(opts.localWorkshopUrl);
   const hasLocalDestination = resolvedLocalUrl !== null;
+  const hasShippingDestination = Boolean(keyed || opts.endpoint || hasLocalDestination);
   const eventsEnabled = opts.events?.enabled !== false;
   const tracesEnabled = opts.traces?.enabled !== false;
 
-  if (!keyed && !opts.endpoint && !hasLocalDestination) {
+  if (!hasShippingDestination && !currentReplayTraceDestination()) {
     console.warn(
       "[raindrop-ai/pi-agent] writeKey not provided; telemetry shipping is disabled",
     );
@@ -80,7 +81,7 @@ export function createRaindropPiAgent(
   );
 
   const eventShipper =
-    eventsEnabled && (keyed || opts.endpoint || hasLocalDestination)
+    eventsEnabled && hasShippingDestination
       ? new EventShipper(
           eventShipperOptions(opts, {
             enabled: true,
@@ -93,16 +94,17 @@ export function createRaindropPiAgent(
       : null;
 
   const traceShipper =
-    tracesEnabled && (keyed || opts.endpoint || hasLocalDestination)
+    tracesEnabled
       ? new TraceShipper(
           traceShipperOptions(opts, {
-            enabled: true,
+            enabled: hasShippingDestination,
             debug: opts.traces?.debug === true || envDebug,
             debugSpans: opts.traces?.debugSpans === true || envDebug,
             flushIntervalMs: opts.traces?.flushIntervalMs,
             maxBatchSize: opts.traces?.maxBatchSize,
             maxQueueSize: opts.traces?.maxQueueSize,
             localDebuggerUrl: opts.localWorkshopUrl,
+            transformSpan: opts.traces?.transformSpan,
             appGitContext,
           }),
         )
@@ -116,9 +118,10 @@ export function createRaindropPiAgent(
     properties: opts.properties,
     tools: opts.tools,
   };
+  let lastTraceId: string | undefined;
 
   return {
-    subscribe(agent: Agent, options?: PiAgentSubscribeOptions): () => void {
+    subscribe(agent, options?: PiAgentSubscribeOptions): () => void {
       return createSubscriber(
         agent,
         eventShipper,
@@ -126,6 +129,8 @@ export function createRaindropPiAgent(
         defaultOptions,
         options ?? {},
         debug,
+        hasShippingDestination,
+        (traceId) => { lastTraceId = traceId; },
         opts.maxTextFieldChars,
       );
     },
@@ -135,11 +140,12 @@ export function createRaindropPiAgent(
     },
 
     get lastEventId(): string | undefined {
-
       return eventShipper?.lastFinishedEventId;
-
     },
 
+    get lastTraceId(): string | undefined {
+      return lastTraceId;
+    },
 
     events: createEventsApi(eventShipper),
 

@@ -1,9 +1,24 @@
-import type { Agent } from "@earendil-works/pi-agent-core";
-import type { AppGitOptions, PromptToolsOverride } from "@raindrop-ai/core";
+import type { AgentEvent } from "@earendil-works/pi-agent-core";
+import type { AppGitOptions, PromptToolsOverride, TransformSpanHook } from "@raindrop-ai/core";
 import type { Attachment } from "./internal/shipper";
+import type { ObservedAgentMessage, serializeModelContext } from "./internal/helpers";
 import type { EventsApi, FlushResultCompat, RaindropClientOptions, WriteKey } from "@raindrop-ai/core";
 
 export type { Attachment };
+export type ObservedModelCall = [
+  model: { id: string; provider: string },
+  context: Parameters<typeof serializeModelContext>[0],
+  ...rest: unknown[],
+];
+export type ObservedAgentEvent =
+  | { type: "agent_start" | "agent_end" | "turn_start" | "turn_end" | "message_start" | "tool_execution_update" }
+  | { type: "message_end"; message: ObservedAgentMessage }
+  | { type: "message_update"; assistantMessageEvent: { type: string; delta?: unknown } }
+  | Extract<AgentEvent, { type: "tool_execution_start" | "tool_execution_end" }>;
+export type SubscribablePiAgent<Args extends ObservedModelCall, Result> = {
+  subscribe(listener: (event: ObservedAgentEvent, signal: AbortSignal) => void): () => void;
+  streamFunction: (...args: Args) => Result;
+};
 
 /**
  * Options for the Raindrop Pi Agent client.
@@ -13,7 +28,7 @@ export interface RaindropPiAgentOptions extends Omit<RaindropClientOptions, "deb
   appGit?: AppGitOptions | false;
   /**
    * Write key for direct authentication.
-   * Optional — when omitted, telemetry shipping is disabled with a warning.
+   * Optional — replay traces do not require a write key.
    *
    * Also takes a function that returns the key, called again for each
    * request, for short-lived tokens such as a Vercel Marketplace resource
@@ -78,6 +93,8 @@ export interface RaindropPiAgentOptions extends Omit<RaindropClientOptions, "deb
     debug?: boolean;
     /** Enable detailed span logging */
     debugSpans?: boolean;
+    /** Transform a span before it is shipped. Return null to drop it. */
+    transformSpan?: TransformSpanHook;
   };
   /** Event shipping configuration */
   events?: {
@@ -125,7 +142,9 @@ export interface RaindropPiAgentClient {
    * @param options - Optional per-subscription overrides
    * @returns Unsubscribe function to stop tracking
    */
-  subscribe(agent: Agent, options?: PiAgentSubscribeOptions): () => void;
+  subscribe<Args extends ObservedModelCall, Result>(
+    agent: SubscribablePiAgent<Args, Result>, options?: PiAgentSubscribeOptions
+  ): () => void;
   /**
    * Run `fn` with a per-call event context: `userId`, `convoId`, `eventName`,
    * `properties` and `attachments` (each with `type` and `role`) apply to
@@ -140,6 +159,8 @@ export interface RaindropPiAgentClient {
    * Finishes made through `events.*` don't change it.
    */
   readonly lastEventId: string | undefined;
+  /** Trace ID of the last completed agent run traced by this client. */
+  readonly lastTraceId: string | undefined;
   events: EventsApi;
 
   /** User identification methods */

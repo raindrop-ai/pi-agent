@@ -58,6 +58,23 @@ pi install npm:@raindrop-ai/pi-agent
 
 Set `RAINDROP_WRITE_KEY` in your environment. Traces appear automatically.
 
+## On Vercel Marketplace
+
+On a Vercel project connected to Raindrop from the Vercel Marketplace, `@raindrop-ai/pi-agent` 0.2.11 or later can send with short-lived Vercel resource tokens instead of a stored write key. Install `@vercel/integrations` and pass a function as `writeKey`:
+
+```typescript
+import { getIntegrationToken } from "@vercel/integrations";
+import { createRaindropPiAgent } from "@raindrop-ai/pi-agent";
+
+const raindrop = createRaindropPiAgent({
+  writeKey: () => getIntegrationToken("raindrop"),
+});
+```
+
+The SDK calls the function each time it sends, and `getIntegrationToken` caches the token and refreshes it before it expires. See [Tokens in every SDK](https://www.raindrop.ai/docs/integrations/vercel-marketplace#tokens-in-every-sdk).
+
+This applies to `createRaindropPiAgent`; the Pi Coding Agent CLI extension reads its key from `RAINDROP_WRITE_KEY` or its config file.
+
 ## Shared client options
 
 `createRaindropPiAgent(...)` also takes the options every Raindrop JS integration shares (the Pi Coding Agent CLI extension reads its settings from config files and env vars, so these apply to the programmatic client only):
